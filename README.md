@@ -1,5 +1,11 @@
 # Dual-mode cbBTC scalper: exact-DP dev schedule + dip-core race engine
 
+[![make.fun · btc-race-4h-20261201-1000](https://make.fun/badge/btc-race-4h-20261201-1000.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000?utm_source=github&utm_medium=readme&utm_campaign=btc-race-4h-20261201-1000)
+[![rank](https://make.fun/badge/btc-race-4h-20261201-1000/edanteuu/btc-race-4h-20261201-1000/rank.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=btc-race-4h-20261201-1000)
+[![reward](https://make.fun/badge/btc-race-4h-20261201-1000/edanteuu/btc-race-4h-20261201-1000/reward.svg)](https://make.fun/bounty/btc-race-4h-20261201-1000?utm_source=github&utm_medium=readme&utm_campaign=btc-race-4h-20261201-1000)
+
+Bounty: [BTC scalp race on 1-minute bars](https://make.fun/bounty/btc-race-4h-20261201-1000) on make.fun.
+
 ![dev PnL](https://img.shields.io/badge/dev%20PnL-%2B%24149.68-brightgreen)
 ![dev fills](https://img.shields.io/badge/dev%20fills-264-blue)
 ![dev drawdown](https://img.shields.io/badge/dev%20max%20DD-0.23%25-blue)
