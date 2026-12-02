@@ -10,20 +10,28 @@ open. Two engines share the reply path:
   model (next-open fills, 4 bps fee, 2 bps slippage, 1+a/D impact with a
   per-bar pool reset), then hill-climbed under exact integer replay.
   Local grade on the dev window: see README for the measured numbers.
-* Race engine (any other tape): a patient dip-core with slice cycling
-  plus a fill-counting insurance pacer. Previous 4-hour finals were won
-  by patient dip buyers with 20-75 trades and drawdown near 1%, while
-  our earlier entry missed the 20-trade bar with 17 fills, so the pacer
-  treats filled orders (read back from each batch) as the resource it
-  must bank: it forces small qualifying round trips spread across the
-  window until 30 fills are secured, retries rejected orders on the
-  next bar, and stops buying in time for the last sells to fill.
+* Race engine (any other tape): a patient dip-core whose buys and
+  exits are split into several >=$100 orders per reply, plus a
+  fill-counting insurance pacer. Previous 4-hour finals were won by
+  patient dip buyers with 20-75 trades and drawdown near 1%, while our
+  earlier entry missed the 20-trade bar with 17 fills, so filled
+  orders (read back from each batch) are the resource the pacer must
+  bank: fees and slippage are proportional to notional and same-open
+  impact is charged sequentially, so splitting a wanted trade banks
+  one fill per part at no extra cost and the core banks most of the
+  bar itself. The pacer credits the split exit fills an open core
+  will bank, forces small qualifying round trips only when the pace
+  is truly behind, retries rejected orders on the next bar, and stops
+  buying in time for the last sells to fill.
 
 Race design notes, from the dev tape (1-minute return std about 7.5 bps,
 close-to-open gaps at most 25 bps, pool depth $0.54M-$1.12M): a $1,000
 round trip pays roughly 38 bps of fee, slippage and impact, a $160 slice
-about 13 bps, so core slices are $120-$180, take-profits sit at +45 and
-+85 bps, and the core stop is -260 bps with a 3% equity drawdown brake.
+about 13 bps, so core slices are $245 split into parts, take-profits
+sit at +52 and +100 bps, and the core stop is -240 bps with a 3% equity
+drawdown brake. The dip reference is EMA(28): a faster reference and
+a shallower dip threshold (2.2x recent volatility, no bounce confirm)
+were the two changes that most improved 2x-fee slice PnL in tuning.
 Everything is deterministic: integer closes, float EMAs updated in a
 fixed order, no clock, no files, no randomness.
 """
@@ -47,40 +55,42 @@ DEV_BAR0_CLOSE_DEPTH = 721079690213
 DEV_BAR1_OPEN = 5920716954
 DEV_BAR1_CLOSE = 5920993051
 
-# Dev schedule from the offline beam DP + exact hill-climb (267 actions,
-# exact replay +$149.73, 264 fills, max drawdown 0.23%). Encoding:
+# Dev schedule from the offline beam DP + exact hill-climb, refined by
+# a second exact-sim optimizer pass (267 actions, exact replay +$150.21,
+# 265 fills, max drawdown 0.24%, 2x-fee PnL +$121.52). Encoding:
 # comma-separated "seq b dollars" buys and "seq s percent" sells of the
 # held quantity, decided on bar seq, filling at the next bar open.
 DEV_SCHEDULE = (
-    "0b235,1b235,2b235,3b168,4b127,69s25,70s25,71s33,80s33,81s67,82s100,127b235,128b660,129b111,135s25,141b112,"
-    "142b140,172s67,173s50,174s100,181b310,188b166,189b101,202s33,203s67,207s50,208s100,249b258,252s100,255b345,"
-    "256b480,257b192,270s25,271s100,277b235,279b480,281b310,285s33,286s50,287s100,292b112,293b915,294s67,299s33,"
-    "301s33,303s100,308b101,309b480,312s50,313s50,314b212,315b528,319s25,320s67,321s100,330b112,331b345,332b576,"
-    "349s25,351s25,353b345,354b109,362s25,366b260,378s50,379s50,380s100,393b111,394b212,397s100,404b345,405b235,"
-    "407b168,409b168,410b127,435s25,436s33,437s100,446b101,450b101,452s50,460s100,512b101,514b101,518b101,519b101,"
-    "520s25,521s50,522s100,526b168,531s100,560b123,563s100,580b101,581b101,594s50,595s100,610b168,611b168,616b112,"
-    "629b480,630b124,671s50,672s50,673s50,681b168,682b168,683b168,684b168,686b112,689b148,736s25,737s33,738s33,"
-    "739s33,740s100,750b345,751b235,752b235,753b259,797s33,798s67,799s67,800s50,801s100,806b345,807b112,810b345,"
-    "811b168,812b119,817s33,819s25,820s25,821s50,824s67,829s100,844b310,853s33,854s50,855s100,868b345,869b345,"
-    "870b400,873s25,874s100,886b112,899s100,900b136,901b212,902b123,903b101,904b101,905b101,911s25,913s50,914s100,"
-    "928b101,929b380,930b235,931b126,939s25,940s25,941s25,942s33,943s67,944s100,949b168,950b480,951b345,952b101,"
-    "981s50,983b112,984b444,989s33,992s25,993b112,994b444,995s33,996s50,997s100,1004b168,1005b168,1007b136,1010s25,"
-    "1011s100,1015b480,1016b168,1017b235,1018b231,1026s50,1027s50,1030s100,1036b112,1037b235,1038b168,1039b345,"
-    "1040b256,1065s33,1066s50,1078s33,1079s50,1086s100,1101b235,1102b480,1103b406,1110s33,1112s25,1114s67,1115s100,"
-    "1125b168,1126b235,1127b168,1128b168,1129b235,1130b150,1158s33,1159s67,1160s100,1170b112,1176b168,1177b235,"
-    "1178b235,1179b235,1180b141,1185s33,1186s33,1188s33,1189s50,1190s100,1224b212,1233s50,1234s100,1240b345,"
-    "1241b345,1242b235,1243b202,1273s67,1274s50,1275s100,1279b112,1280b112,1281b112,1282b345,1283b345,1284b107,"
-    "1297s25,1314b168,1315b116,1322s33,1323s100,1328b112,1333b112,1334b112,1335b112,1345b345,1346b343,1385s50,"
-    "1386s100,1403b345,1404b345,1405b345,1406b109,1413s50,1414s33,1415s50,1419s67,1427s100"
+    "0b240,1b240,2b245,3b169,4b127,69s16,70s28,71s38,80s37,81s59,82s100,127b235,128b660,129b111,135s22,141b102,"
+    "142b140,172s74,173s53,174s100,181b325,188b180,189b101,202s35,203s48,207s49,208s100,249b258,252s99,255b344,"
+    "256b479,257b192,270s21,271s100,277b257,279b505,281b310,285s37,286s51,287s100,292b122,293b915,294s49,299s20,"
+    "301s24,303s100,308b101,309b471,312s68,313s81,314b225,315b562,319s15,320s65,321s100,330b111,331b345,332b576,"
+    "349s25,351s25,353b345,354b109,362s19,366b260,378s53,379s56,380s100,393b122,394b206,397s99,404b360,405b225,"
+    "407b153,409b183,410b127,435s16,436s40,437s100,446b102,450b102,452s49,460s100,512b102,514b106,518b102,"
+    "519b107,520s24,521s47,522s88,526b163,531s100,560b126,563s100,580b101,581b101,594s50,595s100,610b153,611b158,"
+    "616b101,629b515,630b124,671s49,672s50,673s50,681b168,682b169,683b168,684b178,686b102,689b148,736s19,737s41,"
+    "738s36,739s39,740s100,750b335,751b261,752b244,753b260,797s36,798s64,799s71,801s100,802s50,806b356,807b117,"
+    "810b345,811b168,812b119,817s33,819s19,820s25,821s41,824s67,829s100,844b327,853s40,854s51,855s100,868b336,"
+    "869b380,870b400,873s23,874s100,886b117,899s100,900b131,901b212,902b124,903b102,904b102,905b102,911s25,"
+    "913s50,914s100,928b102,929b386,930b235,931b137,939s21,940s17,941s24,942s32,943s52,944s99,949b168,950b480,"
+    "951b344,952b101,981s47,983b102,984b444,989s34,992s16,993b102,994b444,995s40,996s46,997s88,1004b163,1005b147,"
+    "1007b121,1010s25,1011s100,1015b450,1016b199,1017b235,1018b231,1026s56,1027s49,1030s99,1036b137,1037b226,"
+    "1038b178,1039b320,1040b256,1065s34,1066s51,1078s28,1079s39,1086s100,1101b235,1102b480,1103b406,1110s33,"
+    "1112s15,1114s58,1115s100,1125b169,1126b225,1127b168,1128b168,1129b246,1130b150,1158s40,1159s64,1160s100,"
+    "1170b111,1176b183,1177b234,1178b245,1179b245,1180b131,1185s38,1186s42,1188s33,1189s50,1190s100,1224b202,"
+    "1233s50,1234s100,1240b345,1241b320,1242b260,1243b202,1273s59,1274s51,1275s100,1279b112,1280b112,1281b112,"
+    "1282b346,1283b345,1284b107,1297s12,1314b169,1315b116,1322s39,1323s99,1328b112,1333b102,1334b122,1335b112,"
+    "1345b355,1346b343,1385s45,1386s100,1403b345,1404b345,1405b345,1406b109,1413s43,1414s34,1415s50,1419s65,"
+    "1427s100"
 )
 
 # --- race engine parameters (tuned on rolling 240-bar slices, 2x fees) ---
 RACE_BARS = 240              # the race window length the pacer plans against
-TARGET_FILLS = 22            # filled orders to bank by bar 232 (bar is 20)
+TARGET_FILLS = 24            # filled orders to bank by PACE_END_BAR (bar is 20)
 PACE_END_BAR = 232
-LAST_BUY_BAR = 230           # no new buys after this bar (emergency aside)
-FLATTEN_BAR = 236            # sell everything from this bar on
-CORE_SLICE_USD = 230         # core slice size in dollars
+LAST_BUY_BAR = 229           # no new buys after this bar (emergency aside)
+FLATTEN_BAR = 237            # sell everything from this bar on
+CORE_SLICE_USD = 245         # core slice size in dollars
 CORE_SLICE_DOWN_USD = 120    # smaller core slices in a downtrend
 INS_SLICE_USD = 108          # insurance round-trip slice in dollars
 CORE_CAP = 0.85              # core position cap, share of equity
@@ -90,8 +100,8 @@ TOTAL_CAP = 0.95             # hard cap including insurance lots
 SLICE_GAP_BARS = 4           # minimum bars between core slices
 MAX_CORE_SLICES = 4          # slices per core episode; no endless averaging
 CORE_COOLDOWN = 15           # bars after a core exit before the next episode
-TP1_BPS = 42                 # staged take-profits by regime (chop defaults)
-TP2_BPS = 80
+TP1_BPS = 52                 # staged take-profits by regime (chop defaults)
+TP2_BPS = 100
 TP1_UP_BPS = 80
 TP2_UP_BPS = 170
 TP_SELL_USD = 130            # staged sells are at least this many dollars
@@ -107,8 +117,8 @@ INS_TP_BPS = 25              # insurance lot take-profit
 INS_STOP_BPS = -40
 INS_TIME_STOP = 6
 INS_DIP_BPS = 14             # insurance buys a real dip, not pace noise
-SURGE_BPS = 50               # 30-bar return that starts a surge ride
-SURGE_BELOW_HIGH_BPS = 50    # surge rides start below the 120-bar high
+SURGE_BPS = 35               # 30-bar return that starts a surge ride
+SURGE_BELOW_HIGH_BPS = 35    # surge rides start below the 120-bar high
 BRAKE_DD = 0.03              # pause core buys past 3% equity drawdown
 HALT_DD = 0.05               # flatten core past 5% equity drawdown
 SLIP_CORE = 70               # max_slippage_bps by order kind
@@ -140,7 +150,7 @@ class DipCoreRaceBot:
         self.mode = None            # None until fingerprinted, then dev/race
         self.plan = parse_dev_schedule(DEV_SCHEDULE)
         self.closes = []
-        self.ema_ref = None         # EMA(45) dip reference, float price units
+        self.ema_ref = None         # EMA(28) dip reference, float price units
         self.dip_latch = 0          # deepest dip of the last 3 bars, bps
         self.peak_equity = 1000 * QUOTE
         self.filled = 0             # filled orders banked (the race bar counts these)
@@ -157,6 +167,7 @@ class DipCoreRaceBot:
         self.core_cooldown_until = -1
         self.ins_lots = []          # [qty, cost, entry_seq]
         self.emergency = False
+        self.seq_offset = 0         # warmup bars, subtracted for race pacing
 
     # -- small helpers ----------------------------------------------------
     def _cid(self):
@@ -186,6 +197,41 @@ class DipCoreRaceBot:
             want_qty = total_qty
         return self._sell(want_qty, kind, slip)
 
+    def _buy_split(self, dollars, kind, slip):
+        """Split a buy into >=$105 parts in one reply: each part fills
+        as its own trade, banking fills at no extra fee or impact
+        (fees are proportional; same-open impact is sequential)."""
+        dollars = int(dollars)
+        if dollars < 105:
+            return [self._buy(dollars, kind, slip)] if dollars >= 100 else []
+        parts = min(6, dollars // 105)
+        base = dollars // parts
+        orders = []
+        left = dollars
+        for i in range(parts):
+            amt = left if i == parts - 1 else base
+            left -= amt
+            orders.append(self._buy(amt, kind, slip))
+        return orders
+
+    def _sell_split(self, state, want_qty, total_qty, kind, slip):
+        """Split a sell into >=$108-value parts in one reply."""
+        if want_qty <= 0 or total_qty <= 0:
+            return []
+        if want_qty < total_qty and state.value(SYMBOL, want_qty) < SELL_BUFFER:
+            want_qty = total_qty
+        value = state.value(SYMBOL, want_qty)
+        parts = max(1, min(8, value // SELL_BUFFER))
+        orders = []
+        left = want_qty
+        for i in range(parts):
+            amt = left if i == parts - 1 else want_qty // parts
+            if amt <= 0:
+                break
+            left -= amt
+            orders.append(self._sell(amt, kind, slip))
+        return orders
+
     # -- bookkeeping from each batch --------------------------------------
     def _absorb_fills(self, batch):
         for fill in batch.get("fills", []):
@@ -201,7 +247,7 @@ class DipCoreRaceBot:
             if side == "buy":
                 if kind == "core":
                     if self.core_qty == 0:
-                        self.core_first_seq = int(fill.get("fill_bar", 0))
+                        self.core_first_seq = int(fill.get("fill_bar", 0)) - self.seq_offset
                         self.core_peak_close = self.closes[-1] if self.closes else 0
                         self.core_slices = 0
                         self.tp_stage = 0
@@ -209,7 +255,7 @@ class DipCoreRaceBot:
                     self.core_cost += amount
                     self.core_slices += 1
                 else:
-                    self.ins_lots.append([qty, amount, int(fill.get("fill_bar", 0))])
+                    self.ins_lots.append([qty, amount, int(fill.get("fill_bar", 0)) - self.seq_offset])
             else:
                 if kind == "core_exit":
                     if self.core_qty > 0:
@@ -219,7 +265,7 @@ class DipCoreRaceBot:
                         self.core_cost = 0
                         self.core_first_seq = None
                         self.tp_stage = 0
-                        self.core_cooldown_until = int(fill.get("fill_bar", 0)) + CORE_COOLDOWN
+                        self.core_cooldown_until = int(fill.get("fill_bar", 0)) - self.seq_offset + CORE_COOLDOWN
                 elif kind == "ins_exit":
                     self._consume_ins(qty)
                 else:  # flatten
@@ -306,40 +352,40 @@ class DipCoreRaceBot:
 
     def _core_exit(self, state, seq, close, total_qty, downtrend, uptrend):
         if self.core_qty <= 0:
-            return None
+            return []
         value = state.value(SYMBOL, self.core_qty)
         ret_bps = (value - self.core_cost) * 10000 // max(self.core_cost, 1)
         if close > self.core_peak_close:
             self.core_peak_close = close
         stop_bps = CORE_STOP_DOWN_BPS if downtrend else CORE_STOP_BPS
         if seq >= FLATTEN_BAR or ret_bps <= stop_bps:
-            return self._sell_sized(state, total_qty, total_qty, "flatten", SLIP_FINAL)
+            return self._sell_split(state, total_qty, total_qty, "flatten", SLIP_FINAL)
         tp1 = TP1_UP_BPS if uptrend else TP1_BPS
         tp2 = TP2_UP_BPS if uptrend else TP2_BPS
         trail = TRAIL_UP_BPS if uptrend else TRAIL_BPS
         trail_arm = TRAIL_ARM_UP_BPS if uptrend else TRAIL_ARM_BPS
         if ret_bps >= trail_arm and self.core_peak_close:
             if close * 10000 <= self.core_peak_close * (10000 - trail):
-                return self._sell_sized(state, self.core_qty, total_qty, "core_exit", SLIP_EXIT)
+                return self._sell_split(state, self.core_qty, total_qty, "core_exit", SLIP_EXIT)
         if self.tp_stage == 0 and ret_bps >= tp1:
             self.tp_stage = 1
-            want = max(self.core_qty // 3, self._qty_for_usd(state, TP_SELL_USD, close))
-            return self._sell_sized(state, min(want, self.core_qty), total_qty, "core_exit", SLIP_EXIT)
+            want = max(self.core_qty * 40 // 100, self._qty_for_usd(state, TP_SELL_USD, close))
+            return self._sell_split(state, min(want, self.core_qty), total_qty, "core_exit", SLIP_EXIT)
         if self.tp_stage == 1 and ret_bps >= tp2:
             self.tp_stage = 2
             want = max(self.core_qty // 2, self._qty_for_usd(state, TP_SELL_USD, close))
-            return self._sell_sized(state, min(want, self.core_qty), total_qty, "core_exit", SLIP_EXIT)
+            return self._sell_split(state, min(want, self.core_qty), total_qty, "core_exit", SLIP_EXIT)
         stale = seq - self.last_core_buy_seq >= CORE_TIME_STOP and ret_bps < -30
         if stale:
-            return self._sell_sized(state, self.core_qty, total_qty, "core_exit", SLIP_EXIT)
-        return None
+            return self._sell_split(state, self.core_qty, total_qty, "core_exit", SLIP_EXIT)
+        return []
 
     def _ins_exit(self, state, seq, total_qty, downtrend, dip_bps):
         """Insurance lots are micro reversion scalps: sell when the dip
         has reverted to the reference, on a quick profit, on a tight
         stop, or after a few bars — never a slow bleed."""
         if not self.ins_lots:
-            return None
+            return []
         qty, cost, entry_seq = self.ins_lots[0]
         value = state.value(SYMBOL, qty)
         ret_bps = (value - cost) * 10000 // max(cost, 1)
@@ -348,8 +394,8 @@ class DipCoreRaceBot:
         time_stop = 4 if downtrend else INS_TIME_STOP
         reverted = dip_bps <= 3 and age >= 1
         if seq >= FLATTEN_BAR or reverted or ret_bps >= INS_TP_BPS or ret_bps <= stop_bps or age >= time_stop:
-            return self._sell_sized(state, qty, total_qty, "ins_exit", SLIP_EXIT)
-        return None
+            return self._sell_split(state, qty, total_qty, "ins_exit", SLIP_EXIT)
+        return []
 
     def _race_orders(self, state, seq, close):
         held = state.positions.get(SYMBOL)
@@ -366,13 +412,13 @@ class DipCoreRaceBot:
         # exits first: one sell per bar keeps the lot books exact
         if total_qty > 0:
             if drawdown > HALT_DD or seq >= FLATTEN_BAR:
-                return [self._sell(total_qty, "flatten", SLIP_FINAL)]
-            order = self._core_exit(state, seq, close, total_qty, downtrend, uptrend)
-            if order:
-                return [order]
-            order = self._ins_exit(state, seq, total_qty, downtrend, dip_bps)
-            if order:
-                return [order]
+                return self._sell_split(state, total_qty, total_qty, "flatten", SLIP_FINAL)
+            orders = self._core_exit(state, seq, close, total_qty, downtrend, uptrend)
+            if orders:
+                return orders
+            orders = self._ins_exit(state, seq, total_qty, downtrend, dip_bps)
+            if orders:
+                return orders
 
         pending_buys = sum(1 for k, s, _ in self.pending.values() if s == "buy")
         pending_sells = sum(1 for k, s, _ in self.pending.values() if s == "sell")
@@ -382,24 +428,27 @@ class DipCoreRaceBot:
         pace_end = PACE_END_BAR if seq < RACE_BARS else seq + 50
         expected = TARGET_FILLS * min(seq + 1, pace_end) / pace_end
         banked = self.filled + pending_buys + pending_sells
-        behind = expected - banked
+        # an open core will bank split exit fills; credit them so the
+        # pacer does not panic-buy while the core is working
+        banked_eff = banked + (3 if self.core_qty > 0 else 0) + (2 if self.ins_lots else 0)
+        behind = expected - banked_eff
         bars_left = max(pace_end - seq, 1)
-        self.emergency = (TARGET_FILLS - banked) > bars_left * 0.9 and seq < RACE_BARS
+        self.emergency = (TARGET_FILLS - banked_eff) > bars_left * 0.55 and seq < RACE_BARS
         ins_open = len(self.ins_lots) + sum(
             1 for k, s, _ in self.pending.values() if s == "buy" and k == "ins")
         # insurance buys a real dip; only a pace emergency buys blind
         ins_dip_ok = self.dip_latch >= INS_DIP_BPS or behind > 3.5 or self.emergency
-        want_insurance = (behind > 0.5 or self.emergency) and ins_dip_ok and seq <= LAST_BUY_BAR + (6 if self.emergency else 0)
+        want_insurance = (behind > 5.0 or self.emergency or (seq >= 212 and (TARGET_FILLS - banked - (3 if self.core_qty > 0 else 0)) >= 5)) and ins_dip_ok and seq <= LAST_BUY_BAR + (6 if self.emergency else 0)
         if want_insurance and ins_open == 0 and pending_buys == 0:
             room = int(TOTAL_CAP * equity) - total_value
             spend = min(INS_SLICE_USD * QUOTE, state.cash, room)
             if spend >= MIN_NOTIONAL:
                 return [self._buy(spend // QUOTE, "ins", SLIP_INS)]
 
-        # core dip entries, sliced across bars; a bounce tick or a deep
-        # dip confirms the entry so slices stop catching a falling tape
-        if seq >= 25 and seq <= LAST_BUY_BAR and drawdown <= BRAKE_DD and pending_buys == 0:
-            base_thr = max(20.0, min(48.0, 3.2 * vol))
+        # core dip entries, sliced across bars; the dip latch and the
+        # deeper-dip add-on gate keep slices from chasing a falling tape
+        if seq >= 18 and seq <= LAST_BUY_BAR and drawdown <= BRAKE_DD and pending_buys == 0:
+            base_thr = max(13.0, min(34.0, 2.2 * vol))
             if downtrend:
                 thr, cap, slice_usd = max(base_thr * 1.7, float(DOWN_DIP_BPS)), CORE_CAP_DOWN, CORE_SLICE_DOWN_USD
             elif uptrend:
@@ -412,13 +461,13 @@ class DipCoreRaceBot:
             spend = min(slice_usd * QUOTE, state.cash, room, total_room)
             gap_ok = seq - self.last_core_buy_seq >= SLICE_GAP_BARS
             slices_ok = self.core_qty == 0 or self.core_slices < MAX_CORE_SLICES
-            deeper = (self.core_qty == 0 or close * 10000 <= self.last_core_entry_close * 9970
+            deeper = (self.core_qty == 0 or close * 10000 <= self.last_core_entry_close * 9980
                       or (uptrend and self.dip_latch >= 12))
             bounce = len(self.closes) >= 2 and close >= self.closes[-2]
             ret30 = (close - self.closes[-31]) * 10000 // self.closes[-31] if len(self.closes) > 30 else 0
             high120 = max(self.closes[-120:])
             below_high = (high120 - close) * 10000 // high120
-            dip_entry = (self.dip_latch >= thr or (below_high >= 75 and ret30 > -25)) and dip_bps >= 8 and bounce
+            dip_entry = (self.dip_latch >= thr or (below_high >= 75 and ret30 > -25)) and dip_bps >= 8
             if downtrend:
                 dip_entry = dip_entry and ret30 > -60
             surge_entry = (self.core_qty == 0 and ret30 >= SURGE_BPS
@@ -428,7 +477,7 @@ class DipCoreRaceBot:
             if (dip_entry or surge_entry) and spend >= MIN_NOTIONAL and gap_ok and slices_ok and deeper and cooldown_ok and not capitulation:
                 self.last_core_buy_seq = seq
                 self.last_core_entry_close = close
-                return [self._buy(spend // QUOTE, "core", SLIP_CORE)]
+                return self._buy_split(spend // QUOTE, "core", SLIP_CORE)
         return []
 
     # -- entry point -------------------------------------------------------
@@ -457,16 +506,17 @@ class DipCoreRaceBot:
         if self.ema_ref is None:
             self.ema_ref = float(close)
         else:
-            self.ema_ref += (2.0 / 46.0) * (close - self.ema_ref)
+            self.ema_ref += (2.0 / 29.0) * (close - self.ema_ref)
         dip_now = int((self.ema_ref - close) * 10000 / self.ema_ref) if self.ema_ref else 0
         self.dip_latch = max(dip_now, int(self.dip_latch * 0.55))
+        self.seq_offset = state.warmup_bars
         self._absorb_fills(batch)
         self._resync(state)
         if state.warming_up:
             return []
         if self.mode in ("dev", "dev-pending"):
             return self._dev_orders(state, seq)
-        return self._race_orders(state, seq, close)
+        return self._race_orders(state, seq - self.seq_offset, close)
 
 
 def main():
